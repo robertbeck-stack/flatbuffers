@@ -1,0 +1,44 @@
+name: verify-fromutf8
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: git diff --name-only HEAD~2 HEAD~1 -- '*.h' '*.cpp' | xargs clang-format-18 --dry-run --Werror --style=file
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++-13, clang++-18]
+    steps:
+      - uses: actions/checkout@v4
+      - run: CXX=${{ matrix.cxx }} cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_STATIC_FLATC=ON .
+      - run: make -j
+      - run: ./flattests
+
+  asan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: CXX=clang++-18 cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug -DFLATBUFFERS_STRICT_MODE=ON -DFLATBUFFERS_CODE_SANITIZE=ON .
+      - run: make -j flattests
+      - run: ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./flattests
+
+  proof-unfixed-fails:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: git checkout HEAD~2 -- include/flatbuffers/util.h src/idl_parser.cpp
+      - run: CXX=clang++-18 cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Debug -DFLATBUFFERS_CODE_SANITIZE=ON .
+      - run: make -j flattests
+      - run: "! ASAN_OPTIONS=detect_leaks=0 ./flattests"
