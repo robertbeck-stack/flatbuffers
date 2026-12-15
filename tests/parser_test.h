@@ -19,6 +19,7 @@ void ValidFloatTest();
 void UnicodeTest();
 void UnicodeTestAllowNonUTF8();
 void UnicodeTestGenerateTextFailsOnNonUTF8();
+void EscapeStringBoundsTest();
 void UnicodeSurrogatesTest();
 void UnknownFieldsTest();
 void ParseUnionTest();

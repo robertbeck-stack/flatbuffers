@@ -542,7 +542,8 @@ inline int ToUTF8(uint32_t ucc, std::string* out) {
 // advanced past all bytes parsed.
 // returns -1 upon corrupt UTF-8 encoding (ignore the incoming pointer in
 // this case).
-inline int FromUTF8(const char** in) {
+inline int FromUTF8(const char** in, const char* end = nullptr) {
+  if (end && *in >= end) return -1;
   int len = 0;
   // Count leading 1 bits.
   for (int mask = 0x80; mask >= 0x04; mask >>= 1) {
@@ -562,6 +563,7 @@ inline int FromUTF8(const char** in) {
   // Grab initial bits of the code.
   int ucc = *(*in)++ & ((1 << (7 - len)) - 1);
   for (int i = 0; i < len - 1; i++) {
+    if (end && *in >= end) return -1;
     if ((**in & 0xC0) != 0x80) return -1;  // Upper bits must 1 0.
     ucc <<= 6;
     ucc |= *(*in)++ & 0x3F;  // Grab 6 more bits of the code.
@@ -628,7 +630,7 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
                          bool allow_non_utf8, bool natural_utf8) {
   std::string& text = *_text;
   text += "\"";
-  for (uoffset_t i = 0; i < length; i++) {
+  for (size_t i = 0; i < length; i++) {
     char c = s[i];
     switch (c) {
       case '\n':
@@ -658,7 +660,7 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
         } else {
           // Not printable ASCII data. Let's see if it's valid UTF-8 first:
           const char* utf8 = s + i;
-          int ucc = FromUTF8(&utf8);
+          int ucc = FromUTF8(&utf8, s + length);
           if (ucc < 0) {
             if (allow_non_utf8) {
               text += "\\x";
@@ -698,7 +700,7 @@ inline bool EscapeString(const char* s, size_t length, std::string* _text,
               text += IntToStringHex(low_surrogate, 4);
             }
             // Skip past characters recognized.
-            i = static_cast<uoffset_t>(utf8 - s - 1);
+            i = static_cast<size_t>(utf8 - s - 1);
           }
         }
         break;

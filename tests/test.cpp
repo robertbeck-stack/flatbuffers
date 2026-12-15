@@ -1849,6 +1849,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   UnicodeTest();
   UnicodeTestAllowNonUTF8();
   UnicodeTestGenerateTextFailsOnNonUTF8();
+  EscapeStringBoundsTest();
   UnicodeSurrogatesTest();
   UnicodeInvalidSurrogatesTest();
   InvalidUTF8Test();
@@ -1866,6 +1867,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   FlexBuffersTest();
   FlexBuffersReuseBugTest();
   FlexBuffersDeprecatedTest();
+  FlexBuffersBlobEscapeBoundsTest();
   UninitializedVectorTest();
   EqualOperatorTest();
   NumericUtilsTest();

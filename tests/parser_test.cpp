@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "flatbuffers/idl.h"
 #include "test_assert.h"
@@ -789,6 +790,74 @@ void UnicodeTestGenerateTextFailsOnNonUTF8() {
   parser.opts.allow_non_utf8 = false;
   auto result = GenText(parser, parser.builder_.GetBufferPointer(), &jsongen);
   TEST_EQ_STR(result, "string contains non-utf8 bytes");
+}
+
+void EscapeStringBoundsTest() {
+  // Exact-sized heap buffers with truncated UTF-8 lead bytes (no NUL
+  // terminator) must not read past s + length.
+  {
+    const std::vector<char> truncated_2 = {static_cast<char>(0xC2)};
+    std::string out;
+    TEST_EQ(
+        EscapeString(truncated_2.data(), truncated_2.size(), &out, true, false),
+        true);
+    TEST_EQ_STR(out.c_str(), "\"\\xC2\"");
+    out.clear();
+    TEST_EQ(EscapeString(truncated_2.data(), truncated_2.size(), &out, false,
+                         false),
+            false);
+  }
+  {
+    const std::vector<char> truncated_3 = {static_cast<char>(0xE2),
+                                           static_cast<char>(0x82)};
+    std::string out;
+    TEST_EQ(
+        EscapeString(truncated_3.data(), truncated_3.size(), &out, true, false),
+        true);
+    TEST_EQ_STR(out.c_str(), "\"\\xE2\\x82\"");
+    out.clear();
+    TEST_EQ(EscapeString(truncated_3.data(), truncated_3.size(), &out, false,
+                         false),
+            false);
+  }
+  {
+    const std::vector<char> truncated_4 = {static_cast<char>(0xF0),
+                                           static_cast<char>(0x9F),
+                                           static_cast<char>(0x92)};
+    std::string out;
+    TEST_EQ(
+        EscapeString(truncated_4.data(), truncated_4.size(), &out, true, false),
+        true);
+    TEST_EQ_STR(out.c_str(), "\"\\xF0\\x9F\\x92\"");
+    out.clear();
+    TEST_EQ(EscapeString(truncated_4.data(), truncated_4.size(), &out, false,
+                         false),
+            false);
+  }
+
+  // Trailing continuation byte outside the requested length must not be read.
+  const char utf8_pair[2] = {static_cast<char>(0xC2), static_cast<char>(0xA9)};
+  {
+    std::string out;
+    TEST_EQ(EscapeString(utf8_pair, 1, &out, true, false), true);
+    TEST_EQ_STR(out.c_str(), "\"\\xC2\"");
+    out.clear();
+    TEST_EQ(EscapeString(utf8_pair, 1, &out, false, false), false);
+    out.clear();
+    TEST_EQ(EscapeString(utf8_pair, 2, &out, false, false), true);
+    TEST_EQ_STR(out.c_str(), "\"\\u00A9\"");
+  }
+
+  // FromUTF8 explicit end pointer boundary checks.
+  {
+    const char* p = utf8_pair;
+    TEST_EQ(FromUTF8(&p, utf8_pair), -1);
+    p = utf8_pair;
+    TEST_EQ(FromUTF8(&p, utf8_pair + 1), -1);
+    p = utf8_pair;
+    TEST_EQ(FromUTF8(&p, utf8_pair + 2), 0x00A9);
+    TEST_ASSERT(p == utf8_pair + 2);
+  }
 }
 
 void UnicodeSurrogatesTest() {

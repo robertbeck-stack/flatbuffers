@@ -64,10 +64,10 @@ static_assert(BASE_TYPE_VECTOR64 ==
 #define EXPECT(tok) ECHECK(Expect(tok))
 
 static bool ValidateUTF8(const std::string& str) {
-  const char* s = &str[0];
+  const char* s = str.data();
   const char* const sEnd = s + str.length();
   while (s < sEnd) {
-    if (FromUTF8(&s) < 0) {
+    if (FromUTF8(&s, sEnd) < 0) {
       return false;
     }
   }

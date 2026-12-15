@@ -314,5 +314,25 @@ void ParseFlexbuffersFromJsonWithNullTest() {
   }
 }
 
+void FlexBuffersBlobEscapeBoundsTest() {
+  // FBT_BLOB payloads are not NUL-terminated. Ensure ToString() does not read
+  // past the end of a blob ending in a UTF-8 lead byte into the adjacent byte
+  // (here, the 0x80 length prefix of the next blob).
+  flexbuffers::Builder fbb;
+  const std::vector<uint8_t> lead_blob = {0xC2};
+  const std::vector<uint8_t> next_blob(0x80, 'A');
+  fbb.Vector([&]() {
+    fbb.Blob(lead_blob);
+    fbb.Blob(next_blob);
+  });
+  fbb.Finish();
+  const auto& buf = fbb.GetBuffer();
+  std::vector<uint8_t> reuse_tracker;
+  TEST_EQ(flexbuffers::VerifyBuffer(buf.data(), buf.size(), &reuse_tracker),
+          true);
+  auto vec = flexbuffers::GetRoot(buf).AsVector();
+  TEST_EQ_STR(vec[0].ToString().c_str(), "\"\\xC2\"");
+}
+
 }  // namespace tests
 }  // namespace flatbuffers
