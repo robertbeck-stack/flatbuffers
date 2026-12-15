@@ -46,6 +46,7 @@ set(FlatBuffers_Library_SRCS
         ${FLATBUFFERS_SRC}/src/util.cpp
         ${FLATBUFFERS_SRC}/src/idl_gen_fbs.cpp
         ${FLATBUFFERS_SRC}/src/code_generators.cpp
+        ${FLATBUFFERS_SRC}/src/binary_annotator.cpp
         )
 
 add_library( # Sets the name of the library.

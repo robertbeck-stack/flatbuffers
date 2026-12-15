@@ -34,6 +34,7 @@
 #include "third_party/absl/container/flat_hash_set.h"
 #endif
 #include "alignment_test.h"
+#include "binary_annotator.h"
 #include "cross_namespace_pack_test_generated.h"
 #include "default_vectors_strings_test.h"
 #include "evolution_test.h"
@@ -1745,6 +1746,143 @@ void CrossNamespacePackTest() {
   TEST_EQ(unpacked->c2[0]->value, 99);
 }
 
+void BinaryAnnotatorSafetyTest() {
+  const uint8_t* monster_bfbs = MyGame::Example::MonsterBinarySchema::data();
+  const size_t monster_bfbs_size = MyGame::Example::MonsterBinarySchema::size();
+
+  // Null, truncated, or corrupted bfbs schemas must fail cleanly without
+  // dereferencing bfbs in the constructor before verification.
+  {
+    const uint8_t dummy_bin[8] = {};
+    BinaryAnnotator null_bfbs(nullptr, 0, dummy_bin, sizeof(dummy_bin), false);
+    TEST_EQ(null_bfbs.Annotate().empty(), true);
+
+    const uint8_t short_bfbs[2] = {0xFF, 0xFF};
+    BinaryAnnotator tiny_bfbs(short_bfbs, sizeof(short_bfbs), dummy_bin,
+                              sizeof(dummy_bin), false);
+    TEST_EQ(tiny_bfbs.Annotate().empty(), true);
+
+    const uint8_t bad_bfbs[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+    BinaryAnnotator corrupt_bfbs(bad_bfbs, sizeof(bad_bfbs), dummy_bin,
+                                 sizeof(dummy_bin), false);
+    TEST_EQ(corrupt_bfbs.Annotate().empty(), true);
+
+    BinaryAnnotator null_bin(monster_bfbs, monster_bfbs_size, nullptr, 8,
+                             false);
+    TEST_EQ(null_bin.Annotate().empty(), true);
+
+    // Nonexistent root table name must return empty rather than crashing.
+    const auto* schema = reflection::GetSchema(monster_bfbs);
+    BinaryAnnotator bad_root(schema, "NonExistentTable", dummy_bin,
+                             sizeof(dummy_bin), false);
+    TEST_EQ(bad_root.Annotate().empty(), true);
+  }
+
+  // Short (4-byte) size-prefixed binary previously dereferenced an empty
+  // Optional<uoffset64_t> in BuildHeader().
+  {
+    const uint8_t short_prefixed[4] = {0x04, 0x00, 0x00, 0x00};
+    BinaryAnnotator annotator(monster_bfbs, monster_bfbs_size, short_prefixed,
+                              sizeof(short_prefixed),
+                              /*is_size_prefixed=*/true);
+    auto sections = annotator.Annotate();
+    TEST_EQ(sections.empty(), false);
+  }
+
+  // Vector64 length overflow (2^62 * 4 == 0 in uint64_t) and UOffset64
+  // wraparound must be caught without OOM or out-of-bounds reads.
+  {
+    const char* vec64_schema =
+        "table Root { v:[int] (vector64); } root_type Root;";
+    Parser schema_parser;
+    TEST_EQ(schema_parser.Parse(vec64_schema), true);
+    schema_parser.Serialize();
+    const uint8_t* bfbs = schema_parser.builder_.GetBufferPointer();
+    const size_t bfbs_size = schema_parser.builder_.GetSize();
+
+    // Minimal 32-byte binary matching schema:
+    //  [0..3]   root table offset = 12
+    //  [4..9]   vtable: size=6, table_size=12, field0_offset=4
+    //  [10..11] padding
+    //  [12..15] root table soffset to vtable = 8 (12 - 8 = 4)
+    //  [16..23] field 0 (v): UOffset64 = 8 (16 + 8 = 24)
+    //  [24..31] Vector64 length = 2^62 (2^62 * sizeof(int32_t) wraps to 0)
+    std::vector<uint8_t> bin(32, 0);
+    const uint32_t root_off = 12;
+    const uint64_t field_off = 16;
+    const uint64_t vec_off = 24;
+    WriteScalar<uint32_t>(bin.data() + 0, root_off);
+    WriteScalar<uint16_t>(bin.data() + 4, 6);
+    WriteScalar<uint16_t>(bin.data() + 6, 12);
+    WriteScalar<uint16_t>(bin.data() + 8, 4);
+    WriteScalar<int32_t>(bin.data() + root_off, 8);
+    WriteScalar<uint64_t>(bin.data() + field_off, 8);
+    WriteScalar<uint64_t>(bin.data() + vec_off, uint64_t{1} << 62);
+
+    // 1) Overflowing Vector64 length: 2^62 * sizeof(int32_t) wraps to 0.
+    BinaryAnnotator vec64_annotator(bfbs, bfbs_size, bin.data(), bin.size(),
+                                    false);
+    auto vec64_sections = vec64_annotator.Annotate();
+    TEST_ASSERT(vec64_sections.count(vec_off) == 1);
+    TEST_ASSERT(!vec64_sections[vec_off].regions.empty());
+    TEST_ASSERT(vec64_sections[vec_off].regions[0].comment.status ==
+                BinaryRegionStatus::ERROR_LENGTH_TOO_LONG);
+
+    // 2) Wrapping UOffset64 that would otherwise point back into the binary.
+    std::vector<uint8_t> wrap_bin = bin;
+    WriteScalar<uint64_t>(wrap_bin.data() + field_off,
+                          static_cast<uint64_t>(-4));
+    BinaryAnnotator wrap_annotator(bfbs, bfbs_size, wrap_bin.data(),
+                                   wrap_bin.size(), false);
+    auto wrap_sections = wrap_annotator.Annotate();
+    TEST_ASSERT(wrap_sections.count(root_off) == 1);
+    bool found_oob_error = false;
+    for (const auto& region : wrap_sections[root_off].regions) {
+      if (region.offset == field_off &&
+          region.comment.status ==
+              BinaryRegionStatus::ERROR_OFFSET_OUT_OF_BINARY) {
+        found_oob_error = true;
+      }
+    }
+    TEST_EQ(found_oob_error, true);
+  }
+
+  // Union with realized_type == 0 (NONE) and a non-zero union offset must not
+  // dereference null enum_val->union_type() in BuildUnion().
+  {
+    const char* union_schema =
+        "table Inner { x:int; } union U { Inner } table Root { u:U; } "
+        "root_type Root;";
+    Parser schema_parser;
+    TEST_EQ(schema_parser.Parse(union_schema), true);
+    schema_parser.Serialize();
+    const uint8_t* bfbs = schema_parser.builder_.GetBufferPointer();
+    const size_t bfbs_size = schema_parser.builder_.GetSize();
+
+    Parser data_parser;
+    TEST_EQ(data_parser.Parse(union_schema), true);
+    TEST_EQ(data_parser.Parse("{ u_type: \"Inner\", u: { x: 42 } }"), true);
+    std::vector<uint8_t> bin(
+        data_parser.builder_.GetBufferPointer(),
+        data_parser.builder_.GetBufferPointer() +
+            data_parser.builder_.GetSize());
+
+    // Overwrite u_type (field id 0) from 1 (Inner) to 0 (NONE).
+    const uint32_t root_off = ReadScalar<uint32_t>(bin.data());
+    const int32_t vtable_soff = ReadScalar<int32_t>(bin.data() + root_off);
+    const uint64_t vtable_off =
+        static_cast<uint64_t>(root_off) - static_cast<int64_t>(vtable_soff);
+    const uint16_t type_rel = ReadScalar<uint16_t>(bin.data() + vtable_off + 4);
+    TEST_ASSERT(type_rel != 0);
+    bin[root_off + type_rel] = 0;
+
+    BinaryAnnotator union_annotator(bfbs, bfbs_size, bin.data(), bin.size(),
+                                    false);
+    auto union_sections = union_annotator.Annotate();
+    TEST_ASSERT(union_sections.count(root_off) == 1);
+  }
+}
+
 int FlatBufferTests(const std::string& tests_data_path) {
   // Run our various test suites:
 
@@ -1867,6 +2005,7 @@ int FlatBufferTests(const std::string& tests_data_path) {
   StructsInHashTableTest();
   DefaultVectorsStringsTest();
   CrossNamespacePackTest();
+  BinaryAnnotatorSafetyTest();
   return 0;
 }
 }  // namespace

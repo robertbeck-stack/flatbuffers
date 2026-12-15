@@ -288,7 +288,7 @@ class BinaryAnnotator {
                            const bool is_size_prefixed)
       : bfbs_(bfbs),
         bfbs_length_(bfbs_length),
-        schema_(reflection::GetSchema(bfbs)),
+        schema_(nullptr),
         root_table_(""),
         binary_(binary),
         binary_length_(binary_length),
@@ -364,7 +364,7 @@ class BinaryAnnotator {
   }
 
   inline bool IsValidRead(const uint64_t offset, const uint64_t length) const {
-    return length < binary_length_ && IsValidOffset(offset + length - 1);
+    return offset <= binary_length_ && length <= binary_length_ - offset;
   }
 
   // Calculate the number of bytes remaining from the given offset. If offset is
